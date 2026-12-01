@@ -307,4 +307,132 @@ class ZeeneaClientTest {
         assertTrue(ZeeneaClient.signedHeaderNames("https://s3/u").isEmpty());
         assertTrue(ZeeneaClient.signedHeaderNames("https://s3/u?X-Amz-Date=20260624T0").isEmpty());
     }
+
+    // --- #77: timeouts and bounded retry ---
+
+    private static final java.time.Duration FAST = java.time.Duration.ofMillis(50);
+
+    private static ZeeneaClient.Tuning fastTuning() {
+        return new ZeeneaClient.Tuning(FAST, FAST, FAST, 3, java.time.Duration.ZERO);
+    }
+
+    @SuppressWarnings("unchecked")
+    private HttpRequest captureRequest(int status, String body, Runnable call) throws Exception {
+        HttpResponse<String> response = stubResponse(status, body);
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response);
+        org.mockito.ArgumentCaptor<HttpRequest> captor =
+                org.mockito.ArgumentCaptor.forClass(HttpRequest.class);
+        call.run();
+        verify(http, atLeastOnce()).send(captor.capture(), any(HttpResponse.BodyHandler.class));
+        return captor.getValue();
+    }
+
+    @Test
+    void defaultHttpClient_hasAConnectTimeout() {
+        HttpClient client = ZeeneaClient.defaultHttpClient(ZeeneaClient.Tuning.PRODUCTION);
+
+        assertTrue(client.connectTimeout().isPresent());
+        assertEquals(java.time.Duration.ofMillis(K.ZEENEA_CONNECT_TIMEOUT_MS),
+                client.connectTimeout().get());
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void everyRequestCarriesATimeout() throws Exception {
+        ZeeneaClient client = new ZeeneaClient(config, zip.toString(), http, fastTuning());
+
+        HttpRequest uploadUrl = captureRequest(200, UPLOAD_RESPONSE_BODY, () -> {
+            try {
+                client.requestUploadUrl();
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        assertEquals(FAST, uploadUrl.timeout().orElseThrow());
+
+        var resp = ai.jgp.gha.dataproduct.model.UploadResponse.fromJson(UPLOAD_RESPONSE_BODY);
+        HttpRequest put = captureRequest(200, "", () -> {
+            try {
+                client.uploadFile(resp);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        assertEquals(FAST, put.timeout().orElseThrow());
+
+        HttpRequest process = captureRequest(204, "", () -> {
+            try {
+                client.triggerProcessing("u-1");
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        assertEquals(FAST, process.timeout().orElseThrow());
+
+        HttpRequest poll = captureRequest(200, STATUS_PROCESSED_BODY, () -> {
+            try {
+                client.pollStatus("u-1");
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        assertEquals(FAST, poll.timeout().orElseThrow());
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void requestUploadUrl_retriesATimeoutThenSucceeds() throws Exception {
+        HttpResponse<String> ok = stubResponse(200, UPLOAD_RESPONSE_BODY);
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenThrow(new java.net.http.HttpTimeoutException("timed out"))
+                .thenReturn(ok);
+        ZeeneaClient client = new ZeeneaClient(config, zip.toString(), http, fastTuning());
+
+        var response = client.requestUploadUrl();
+
+        assertEquals("u-1", response.getId());
+        verify(http, times(2)).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void requestUploadUrl_givesUpAfterTheAttemptBound() throws Exception {
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenThrow(new java.net.http.HttpTimeoutException("timed out"));
+        ZeeneaClient client = new ZeeneaClient(config, zip.toString(), http, fastTuning());
+
+        org.junit.jupiter.api.Assertions.assertThrows(IOException.class, client::requestUploadUrl);
+
+        verify(http, times(3)).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void requestUploadUrl_retriesA5xxThenSucceeds() throws Exception {
+        HttpResponse<String> boom = stubResponse(500, "boom");
+        HttpResponse<String> ok = stubResponse(200, UPLOAD_RESPONSE_BODY);
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(boom, ok);
+        ZeeneaClient client = new ZeeneaClient(config, zip.toString(), http, fastTuning());
+
+        var response = client.requestUploadUrl();
+
+        assertEquals("u-1", response.getId());
+        verify(http, times(2)).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void triggerProcessing_doesNotRetryA5xx() throws Exception {
+        HttpResponse<String> denied = stubResponse(500, "denied");
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(denied);
+        ZeeneaClient client = new ZeeneaClient(config, zip.toString(), http, fastTuning());
+
+        org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+                () -> client.triggerProcessing("u-1"));
+
+        verify(http, times(1)).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
+    }
 }

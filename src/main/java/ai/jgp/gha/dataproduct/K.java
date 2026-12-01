@@ -5,7 +5,7 @@ package ai.jgp.gha.dataproduct;
  */
 public class K {
 
-    public static final String VERSION = "0.8.4";
+    public static final String VERSION = "0.8.5";
 
     public static final String DEFAULT_CATALOG = "default";
 
@@ -33,6 +33,15 @@ public class K {
 
     public static final int POLL_INTERVAL_MS = 2000;
     public static final int POLL_MAX_RETRIES = 60;
+
+    // Zeenea HTTP timeouts and retry budget (#77). A hung endpoint must not
+    // stall a GitHub Actions run; the upload PUT gets the longest request
+    // budget because it carries the whole bundle.
+    public static final long ZEENEA_CONNECT_TIMEOUT_MS = 10_000;
+    public static final long ZEENEA_REQUEST_TIMEOUT_MS = 30_000;
+    public static final long ZEENEA_UPLOAD_REQUEST_TIMEOUT_MS = 120_000;
+    public static final int ZEENEA_ATTEMPTS = 3;
+    public static final long ZEENEA_BACKOFF_MS = 2_000;
 
     // Kafka
     public static final String ENV_KAFKA_BROKER = "KAFKA_BROKER_URL";
