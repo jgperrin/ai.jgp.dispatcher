@@ -451,10 +451,22 @@ public class ZipBuilder {
                 log.fine("Repo root: " + repoRoot + ", relative dir: " + rel);
                 return rel.isEmpty() ? "." : rel;
             }
+            log.warning("Could not resolve the git repo root for " + productPath
+                    + " (git rev-parse returned no root); falling back to '"
+                    + K.DEFAULT_PRODUCTS_DIR + "'.");
         } catch (Exception e) {
-            log.fine("Failed to resolve git repo root: " + e.getMessage());
+            log.warning("Could not resolve the git repo root for " + productPath + ": "
+                    + e.getMessage() + "; falling back to '" + K.DEFAULT_PRODUCTS_DIR + "'.");
         }
-        return "podem";
+        // The fallback is deliberate (#80). This runs inside GitHub Actions,
+        // where failing fast on a transient git oddity would break an
+        // otherwise-healthy run, and "podem" is the conventional products
+        // directory in the org's data-product repos (see findChangedProducts'
+        // Javadoc example). It is loud now — WARNING at the default level — so a
+        // wrong fallback is visible instead of silent. Removing the fallback or
+        // requiring a --dir flag was considered and rejected; do not re-litigate
+        // it silently.
+        return K.DEFAULT_PRODUCTS_DIR;
     }
 
     /** Canonicalises a path, returning it unchanged if the real path can't be read. */

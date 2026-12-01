@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.4] - 2026-12-01
+
+### Changed
+- **`"podem"` is now `K.DEFAULT_PRODUCTS_DIR`, with its provenance documented (#80).** It is the conventional products directory in the org's data-product repos, not a magic string buried in `ZipBuilder`.
+
+### Fixed
+- **The fallback is loud.** Any git failure that makes `resolveRelativeDir` fall back — the exception path and the "git returned no root" path — now logs a `WARNING` naming the failure and the fallback taken. It was `FINE`, invisible at the default level, so a wrong directory could be scanned silently. The keep-the-fallback decision is recorded at the site.
+
 ## [0.8.3] - 2026-12-01
 
 ### Changed

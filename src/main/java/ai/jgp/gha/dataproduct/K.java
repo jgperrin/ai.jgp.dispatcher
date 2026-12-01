@@ -5,9 +5,16 @@ package ai.jgp.gha.dataproduct;
  */
 public class K {
 
-    public static final String VERSION = "0.8.3";
+    public static final String VERSION = "0.8.4";
 
     public static final String DEFAULT_CATALOG = "default";
+
+    /**
+     * The conventional products directory in the org's data-product repos.
+     * {@code resolveRelativeDir} falls back to it when git cannot resolve a
+     * repo root (#80); see the comment at that fallback for why it is kept.
+     */
+    public static final String DEFAULT_PRODUCTS_DIR = "podem";
 
     public static final String ENV_FILE = "ZEENEA_FILE";
     public static final String ENV_DIR = "ZEENEA_DIR";
