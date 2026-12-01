@@ -736,4 +736,44 @@ class ZipBuilderTest {
         }
         return out;
     }
+
+    // ---- runGit helper (#78) ----
+
+    @Test
+    void runGit_capturesStdoutAndExitCode() throws Exception {
+        ZipBuilder.GitResult result = ZipBuilder.runGit(
+                List.of("sh", "-c", "printf hello"), tmp);
+
+        assertEquals(0, result.exitCode());
+        assertEquals("hello", result.stdoutText());
+        assertEquals("", result.stderr());
+    }
+
+    @Test
+    void runGit_propagatesNonZeroExitAndStderr() throws Exception {
+        ZipBuilder.GitResult result = ZipBuilder.runGit(
+                List.of("sh", "-c", "echo boom >&2; exit 7"), tmp);
+
+        assertEquals(7, result.exitCode());
+        assertTrue(result.stderr().contains("boom"));
+    }
+
+    /**
+     * The old {@code resolveRelativeDir} read stdout and waited without
+     * draining stderr, so a child that filled the stderr pipe stalled. A
+     * megabyte is well past any pipe buffer: the helper must still complete.
+     */
+    @Test
+    void runGit_doesNotStallOnMoreThanAPipeBufferOfStderr() {
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                java.time.Duration.ofSeconds(15), () -> {
+                    ZipBuilder.GitResult result = ZipBuilder.runGit(
+                            List.of("sh", "-c", "yes x | head -c 1048576 >&2; echo done"), tmp);
+
+                    assertEquals(0, result.exitCode());
+                    assertEquals("done", result.stdoutText().trim());
+                    assertTrue(result.stderr().length() >= 1_000_000,
+                            "stderr should have been fully drained");
+                });
+    }
 }

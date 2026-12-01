@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.3] - 2026-12-01
+
+### Changed
+- **One `runGit` helper owns the git subprocess boilerplate in `ZipBuilder` (#78).** `gitShow`, `gitLsTree`, `findChangedProducts` and `resolveRelativeDir` now share process start, stdout capture, concurrent stderr drain and `waitFor()`; each site keeps its exit-code handling and logging.
+
+### Fixed
+- **`resolveRelativeDir` can no longer stall on a full stderr pipe.** It drained no stderr at all, so a chatty git could block on the pipe. The shared helper drains stderr on its own thread while stdout is read, and a test writes 1 MB to stderr to prove the command completes.
+
 ## [0.8.2] - 2026-09-09
 
 ### Fixed

@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
@@ -238,38 +239,70 @@ public class ZipBuilder {
      */
     static byte[] gitShow(String tag, String path, Path workDir) {
         try {
-            ProcessBuilder pb = new ProcessBuilder("git", "show", tag + ":" + path);
-            if (workDir != null) {
-                pb.directory(workDir.toFile());
+            GitResult result = runGit(List.of("git", "show", tag + ":" + path), workDir);
+            if (!result.stderr().isEmpty()) {
+                log.fine("git show " + tag + ":" + path + " stderr: " + result.stderr());
             }
-            pb.redirectErrorStream(false);
-            Process process = pb.start();
-
-            byte[] output;
-            try (var is = process.getInputStream()) {
-                output = is.readAllBytes();
+            if (result.exitCode() == 0 && result.stdout().length > 0) {
+                log.fine("Retrieved " + path + " at tag " + tag
+                        + " (" + result.stdout().length + " bytes)");
+                return result.stdout();
             }
-
-            // Consume stderr
-            try (var es = process.getErrorStream();
-                 var reader = new BufferedReader(new InputStreamReader(es))) {
-                String err = reader.lines().collect(Collectors.joining("\n"));
-                if (!err.isEmpty()) {
-                    log.fine("git show " + tag + ":" + path + " stderr: " + err);
-                }
-            }
-
-            int exitCode = process.waitFor();
-            if (exitCode == 0 && output.length > 0) {
-                log.fine("Retrieved " + path + " at tag " + tag + " (" + output.length + " bytes)");
-                return output;
-            }
-            log.fine("git show failed for " + tag + ":" + path + " (exit " + exitCode + ")");
+            log.fine("git show failed for " + tag + ":" + path
+                    + " (exit " + result.exitCode() + ")");
             return null;
         } catch (Exception e) {
             log.fine("git show failed: " + e.getMessage());
             return null;
         }
+    }
+
+    /** Exit code, raw stdout and fully-drained stderr from one git invocation. */
+    record GitResult(int exitCode, byte[] stdout, String stderr) {
+
+        String stdoutText() {
+            return new String(stdout, StandardCharsets.UTF_8);
+        }
+
+        List<String> stdoutLines() {
+            return stdoutText().lines().filter(line -> !line.isBlank()).toList();
+        }
+    }
+
+    /**
+     * Runs one git command, capturing stdout as bytes and draining stderr on a
+     * separate thread while stdout is read.
+     *
+     * <p>Draining the two pipes concurrently is load-bearing (#78): reading one
+     * to completion first deadlocks when the child fills the other pipe with
+     * warnings, which is the stall {@code resolveRelativeDir} could hit before
+     * its stderr was drained at all.
+     */
+    static GitResult runGit(List<String> args, Path workDir)
+            throws IOException, InterruptedException {
+        ProcessBuilder pb = new ProcessBuilder(args);
+        if (workDir != null) {
+            pb.directory(workDir.toFile());
+        }
+        pb.redirectErrorStream(false);
+        Process process = pb.start();
+
+        CompletableFuture<String> stderr = CompletableFuture.supplyAsync(() -> {
+            try (var es = process.getErrorStream();
+                 var reader = new BufferedReader(
+                         new InputStreamReader(es, StandardCharsets.UTF_8))) {
+                return reader.lines().collect(Collectors.joining("\n"));
+            } catch (IOException e) {
+                return "";
+            }
+        });
+
+        byte[] stdout;
+        try (var is = process.getInputStream()) {
+            stdout = is.readAllBytes();
+        }
+        int exitCode = process.waitFor();
+        return new GitResult(exitCode, stdout, stderr.join());
     }
 
     /**
@@ -363,36 +396,18 @@ public class ZipBuilder {
      * @return the file paths in the tag (empty if the tag is missing)
      */
     static List<String> gitLsTree(String tag, Path workDir) {
-        List<String> out = new ArrayList<>();
         try {
             // --full-tree makes ls-tree operate from the repo root and emit
             // repo-root-relative paths regardless of the working directory, so
             // the paths line up with what `git show <tag>:<path>` expects.
-            ProcessBuilder pb = new ProcessBuilder(
-                    "git", "ls-tree", "-r", "--full-tree", tag, "--name-only");
-            if (workDir != null) {
-                pb.directory(workDir.toFile());
-            }
-            pb.redirectErrorStream(false);
-            Process process = pb.start();
-            try (var reader = new BufferedReader(new InputStreamReader(
-                    process.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (!line.isBlank()) {
-                        out.add(line);
-                    }
-                }
-            }
-            try (var es = process.getErrorStream();
-                 var reader = new BufferedReader(new InputStreamReader(es))) {
-                reader.lines().collect(Collectors.joining("\n"));
-            }
-            process.waitFor();
+            GitResult result = runGit(
+                    List.of("git", "ls-tree", "-r", "--full-tree", tag, "--name-only"),
+                    workDir);
+            return result.stdoutLines();
         } catch (Exception e) {
             log.fine("git ls-tree failed for " + tag + ": " + e.getMessage());
+            return new ArrayList<>();
         }
-        return out;
     }
 
     /**
@@ -417,14 +432,10 @@ public class ZipBuilder {
         try {
             Path absDir = productPath.toAbsolutePath().getParent();
 
-            ProcessBuilder pb = new ProcessBuilder("git", "rev-parse", "--show-toplevel");
-            pb.directory(absDir.toFile());
-            Process process = pb.start();
-            String repoRoot;
-            try (var reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-                repoRoot = reader.readLine();
-            }
-            process.waitFor();
+            GitResult result = runGit(
+                    List.of("git", "rev-parse", "--show-toplevel"), absDir);
+            List<String> lines = result.stdoutLines();
+            String repoRoot = lines.isEmpty() ? null : lines.get(0);
 
             if (repoRoot != null) {
                 // Canonicalise both sides before relativising: git reports the
@@ -489,33 +500,13 @@ public class ZipBuilder {
                     "HEAD~1", "HEAD", "--", dirPath);
             System.out.println("Running: " + String.join(" ", cmd));
 
-            ProcessBuilder pb = new ProcessBuilder(cmd);
-            if (workDir != null) {
-                pb.directory(workDir.toFile());
-            }
-            pb.redirectErrorStream(false);
-            Process process = pb.start();
-
-            List<String> allChanged = new ArrayList<>();
-            try (var reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (!line.isBlank()) {
-                        allChanged.add(line);
-                    }
-                }
+            GitResult result = runGit(cmd, workDir);
+            List<String> allChanged = result.stdoutLines();
+            if (!result.stderr().isEmpty()) {
+                System.err.println("git diff stderr: " + result.stderr());
             }
 
-            // Consume stderr
-            try (var es = process.getErrorStream();
-                 var reader = new BufferedReader(new InputStreamReader(es))) {
-                String err = reader.lines().collect(Collectors.joining("\n"));
-                if (!err.isEmpty()) {
-                    System.err.println("git diff stderr: " + err);
-                }
-            }
-
-            int exitCode = process.waitFor();
+            int exitCode = result.exitCode();
             System.out.println("git diff exit code: " + exitCode
                     + ", files changed in " + dirPath + ": " + allChanged.size());
 
