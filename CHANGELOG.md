@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.5] - 2026-12-01
+
+### Added
+- **Zeenea HTTP calls are time-bounded and retried (#77).** The client now has a 10 s connect timeout, a 30 s per-request timeout (120 s for the bundle PUT), and a bounded retry of 3 attempts with a 2 s backoff. `requestUploadUrl` and `pollStatus` also retry a 5xx; `uploadFile` and `triggerProcessing` retry only transport failures, because a 5xx there may mean the server acted. The production values live in `K`; the timeouts and budget are injectable through `ZeeneaClient.Tuning` for tests.
+
+### Fixed
+- **A hung Zeenea endpoint can no longer stall a GitHub Actions run indefinitely.** Before this, there was no client-side time bound at all.
+
 ## [0.8.4] - 2026-12-01
 
 ### Changed

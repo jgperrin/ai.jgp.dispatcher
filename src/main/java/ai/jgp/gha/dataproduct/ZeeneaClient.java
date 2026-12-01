@@ -10,8 +10,10 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -19,9 +21,28 @@ public class ZeeneaClient {
 
     private static final Logger log = Logger.getLogger(ZeeneaClient.class.getName());
 
+    /**
+     * Connect/request timeouts and the retry budget (#77), mirroring
+     * {@code KafkaPublisher.Tuning}. Package-private so tests can inject
+     * millisecond timeouts and zero backoff and stay fast.
+     *
+     * <p>{@code uploadRequestTimeout} is separate because the bundle PUT is
+     * much larger than the JSON calls.
+     */
+    record Tuning(Duration connectTimeout, Duration requestTimeout,
+                  Duration uploadRequestTimeout, int attempts, Duration backoff) {
+        static final Tuning PRODUCTION = new Tuning(
+                Duration.ofMillis(K.ZEENEA_CONNECT_TIMEOUT_MS),
+                Duration.ofMillis(K.ZEENEA_REQUEST_TIMEOUT_MS),
+                Duration.ofMillis(K.ZEENEA_UPLOAD_REQUEST_TIMEOUT_MS),
+                K.ZEENEA_ATTEMPTS,
+                Duration.ofMillis(K.ZEENEA_BACKOFF_MS));
+    }
+
     private final CliConfig config;
     private final String zipPath;
     private final HttpClient httpClient;
+    private final Tuning tuning;
 
     // Captured during upload() for the sync-status event (#35). lastUploadId is
     // the Zeenea upload id once obtained (null on early failure); lastError is a
@@ -30,7 +51,7 @@ public class ZeeneaClient {
     private String lastError;
 
     public ZeeneaClient(CliConfig config, String zipPath) {
-        this(config, zipPath, HttpClient.newHttpClient());
+        this(config, zipPath, defaultHttpClient(Tuning.PRODUCTION), Tuning.PRODUCTION);
     }
 
     /**
@@ -38,9 +59,74 @@ public class ZeeneaClient {
      * {@link HttpClient}. Not part of the public API.
      */
     ZeeneaClient(CliConfig config, String zipPath, HttpClient httpClient) {
+        this(config, zipPath, httpClient, Tuning.PRODUCTION);
+    }
+
+    /** Test seam that also injects the timeouts and retry budget. */
+    ZeeneaClient(CliConfig config, String zipPath, HttpClient httpClient, Tuning tuning) {
         this.config = config;
         this.zipPath = zipPath;
         this.httpClient = httpClient;
+        this.tuning = tuning;
+    }
+
+    /** The production client: the JDK client with a connect timeout (#77 AC-1). */
+    static HttpClient defaultHttpClient(Tuning tuning) {
+        return HttpClient.newBuilder()
+                .connectTimeout(tuning.connectTimeout())
+                .build();
+    }
+
+    /**
+     * Sends one request with a bounded retry on transport failures, and — when
+     * {@code retryOn5xx} — on a 5xx response.
+     *
+     * <p>The two S3-style calls ({@code uploadFile} and {@code triggerProcessing})
+     * pass {@code false}: a 5xx there may mean the server acted, so only a
+     * transport failure (where it certainly did not complete) is retried.
+     */
+    HttpResponse<String> sendWithRetry(HttpRequest request, String label, boolean retryOn5xx)
+            throws IOException, InterruptedException {
+        IOException last = null;
+        for (int attempt = 1; attempt <= tuning.attempts(); attempt++) {
+            try {
+                HttpResponse<String> response =
+                        httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                if (retryOn5xx && response.statusCode() >= 500
+                        && attempt < tuning.attempts()) {
+                    log.warning(label + " -> HTTP " + response.statusCode() + "; retrying ("
+                            + attempt + "/" + tuning.attempts() + ")");
+                    sleepBackoff();
+                    continue;
+                }
+                return response;
+            } catch (HttpTimeoutException e) {
+                last = e;
+                if (attempt >= tuning.attempts()) {
+                    break;
+                }
+                log.warning(label + " -> timed out after " + tuning.requestTimeout()
+                        + "; retrying (" + attempt + "/" + tuning.attempts() + ")");
+                sleepBackoff();
+            } catch (IOException e) {
+                last = e;
+                if (attempt >= tuning.attempts()) {
+                    break;
+                }
+                log.warning(label + " -> " + e.getClass().getSimpleName() + ": "
+                        + e.getMessage() + "; retrying (" + attempt + "/"
+                        + tuning.attempts() + ")");
+                sleepBackoff();
+            }
+        }
+        throw last != null ? last : new IOException(label + " failed");
+    }
+
+    private void sleepBackoff() throws InterruptedException {
+        long millis = Math.max(0, tuning.backoff().toMillis());
+        if (millis > 0) {
+            Thread.sleep(millis);
+        }
     }
 
     /**
@@ -118,10 +204,11 @@ public class ZeeneaClient {
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(uri))
                 .header(K.HEADER_API_SECRET, config.getApiKey())
+                .timeout(tuning.requestTimeout())
                 .POST(HttpRequest.BodyPublishers.noBody())
                 .build();
 
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = sendWithRetry(request, "POST " + K.UPLOAD_PATH, true);
         logResponse("POST " + K.UPLOAD_PATH, response);
 
         if (response.statusCode() != 200) {
@@ -155,9 +242,12 @@ public class ZeeneaClient {
             }
         }
 
-        HttpRequest request = builder.PUT(HttpRequest.BodyPublishers.ofByteArray(fileBytes)).build();
+        HttpRequest request = builder
+                .timeout(tuning.uploadRequestTimeout())
+                .PUT(HttpRequest.BodyPublishers.ofByteArray(fileBytes))
+                .build();
 
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = sendWithRetry(request, "PUT upload", false);
         logResponse("PUT upload", response);
 
         if (response.statusCode() != 200) {
@@ -206,10 +296,11 @@ public class ZeeneaClient {
                 .uri(URI.create(uri))
                 .header(K.HEADER_API_SECRET, config.getApiKey())
                 .header(K.HEADER_CONTENT_TYPE, "application/json")
+                .timeout(tuning.requestTimeout())
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
 
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = sendWithRetry(request, "POST process", false);
         logResponse("POST process", response);
 
         if (response.statusCode() != 204) {
@@ -229,10 +320,11 @@ public class ZeeneaClient {
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(uri))
                     .header(K.HEADER_API_SECRET, config.getApiKey())
+                    .timeout(tuning.requestTimeout())
                     .GET()
                     .build();
 
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = sendWithRetry(request, "GET status", true);
             logResponse("GET status", response);
 
             if (response.statusCode() != 200) {
