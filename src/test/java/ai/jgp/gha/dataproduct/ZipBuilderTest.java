@@ -764,6 +764,41 @@ class ZipBuilderTest {
      * megabyte is well past any pipe buffer: the helper must still complete.
      */
     @Test
+    void resolveRelativeDir_outsideAGitRepoWarnsAndFallsBack() throws IOException {
+        List<LogRecord> records = new ArrayList<>();
+        Logger logger = Logger.getLogger(ZipBuilder.class.getName());
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                records.add(record);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        logger.addHandler(handler);
+        try {
+            Path product = tmp.resolve("outside.odps.yaml");
+            Files.writeString(product, "apiVersion: v1.1.0\n");
+
+            String dir = ZipBuilder.resolveRelativeDir(product);
+
+            assertEquals(K.DEFAULT_PRODUCTS_DIR, dir);
+            assertTrue(records.stream().anyMatch(r -> r.getLevel() == Level.WARNING
+                            && r.getMessage() != null
+                            && r.getMessage().contains(K.DEFAULT_PRODUCTS_DIR)),
+                    "the fallback must be loud at WARNING: " + records);
+        } finally {
+            logger.removeHandler(handler);
+        }
+    }
+
+    @Test
     void runGit_doesNotStallOnMoreThanAPipeBufferOfStderr() {
         org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
                 java.time.Duration.ofSeconds(15), () -> {
