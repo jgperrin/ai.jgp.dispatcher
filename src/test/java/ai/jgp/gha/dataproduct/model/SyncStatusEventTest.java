@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import ai.jgp.gha.dataproduct.K;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -39,13 +40,42 @@ class SyncStatusEventTest {
                 "2026-06-27T10:00:00Z", "acme", "default", null);
         JsonObject o = parse(e.toJson());
 
-        assertEquals("v0.1.0", o.get("apiVersion").getAsString());
-        assertEquals("ObservabilityResults", o.get("kind").getAsString());
+        assertEquals("v0.2.0", o.get("apiVersion").getAsString());
+        assertEquals(K.OORS_API_VERSION, o.get("apiVersion").getAsString());
+        assertEquals(K.OORS_KIND, o.get("kind").getAsString());
         assertEquals("2026-06-27T10:00:00Z", o.get("observedAt").getAsString());
         JsonObject source = o.getAsJsonObject("source");
-        assertEquals("zeenea-sync", source.get("process").getAsString());
-        assertEquals("dispatcher", source.get("vendor").getAsString());
+        assertEquals(K.OORS_SOURCE_PROCESS, source.get("process").getAsString());
+        assertEquals(K.OORS_SOURCE_VENDOR, source.get("vendor").getAsString());
         assertEquals(1, o.getAsJsonArray("results").size());
+    }
+
+    /**
+     * #81 — parses the envelope the way
+     * {@code ZeeneaSyncStatusConsumerService.handleMessage} does: the key as
+     * {@code <id>:<version>}, a non-empty {@code results[]}, then
+     * {@code results[0].status}, {@code results[0].metadata.*} and
+     * {@code observedAt}. A shape change these fields would break must fail here.
+     */
+    @Test
+    void consumerContract_parsesTheFieldsTheSvcReads() {
+        SyncStatusEvent e = new SyncStatusEvent("prod-1", "1.2.3", false, "up-9",
+                "2026-06-27T10:00:00Z", "acme", "default", "boom");
+        JsonObject env = parse(e.toJson());
+
+        String[] key = e.key().split(":");
+        assertEquals("prod-1", key[0]);
+        assertEquals("1.2.3", key[1]);
+
+        assertFalse(env.getAsJsonArray("results").isEmpty());
+        JsonObject r = firstResult(env);
+        assertTrue(r.get("status").getAsString().equals("pass")
+                || r.get("status").getAsString().equals("fail"));
+        assertEquals("up-9", r.getAsJsonObject("metadata").get("uploadId").getAsString());
+        assertEquals("acme", r.getAsJsonObject("metadata").get("tenant").getAsString());
+        assertEquals("default", r.getAsJsonObject("metadata").get("catalog").getAsString());
+        assertEquals("boom", r.getAsJsonObject("metadata").get("error").getAsString());
+        assertEquals("2026-06-27T10:00:00Z", env.get("observedAt").getAsString());
     }
 
     @Test

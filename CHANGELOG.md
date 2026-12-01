@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.6] - 2026-12-01
+
+### Changed
+- **The sync-status envelope is OORS v0.2.0, and its literals live in `K` (#81).** `SyncStatusEvent.toJson()` now emits `apiVersion: v0.2.0` and takes `kind`, `source.process` and `source.vendor` from `K.OORS_*`.
+- **v0.1.0 → v0.2.0 schema delta checked against the OORS repo:** no field the dispatcher emits was renamed or restructured. v0.2.0 only adds optional `customProperties` (top level and on a result) and `relatesTo` on a result; `status` is still `pass`/`fail`. The svc consumer reads none of the additions, so the bump is wire-compatible. (Both versions require a top-level `id`, which this producer has never emitted and the consumer never reads — pre-existing, out of scope.)
+
 ## [0.8.5] - 2026-12-01
 
 ### Added

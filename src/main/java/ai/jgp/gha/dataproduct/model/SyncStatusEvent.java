@@ -1,5 +1,6 @@
 package ai.jgp.gha.dataproduct.model;
 
+import ai.jgp.gha.dataproduct.K;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
@@ -11,7 +12,8 @@ import com.google.gson.JsonObject;
  * artifact, instead of the outcome living only in the GitHub Actions log
  * (see #35; consumer side: ai.jgp.bitol.svc#758).
  *
- * <p>Serialized as an OORS {@code ObservabilityResults} envelope (#43) with a
+ * <p>Serialized as an OORS {@code ObservabilityResults} envelope v0.2.0 (#43,
+ * #81; v0.1.0 before) with a
  * single {@code results[]} entry, matching what the consumer
  * ({@code ZeeneaSyncStatusConsumerService.handleMessage}) parses: the sync
  * outcome is {@code results[0].status} ({@code pass}/{@code fail}) and
@@ -87,12 +89,12 @@ public class SyncStatusEvent {
         results.add(result);
 
         JsonObject source = new JsonObject();
-        source.addProperty("process", "zeenea-sync");
-        source.addProperty("vendor", "dispatcher");
+        source.addProperty("process", K.OORS_SOURCE_PROCESS);
+        source.addProperty("vendor", K.OORS_SOURCE_VENDOR);
 
         JsonObject o = new JsonObject();
-        o.addProperty("apiVersion", "v0.1.0");
-        o.addProperty("kind", "ObservabilityResults");
+        o.addProperty("apiVersion", K.OORS_API_VERSION);
+        o.addProperty("kind", K.OORS_KIND);
         o.addProperty("observedAt", at);
         o.add("source", source);
         o.add("results", results);

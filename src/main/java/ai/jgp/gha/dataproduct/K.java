@@ -5,7 +5,7 @@ package ai.jgp.gha.dataproduct;
  */
 public class K {
 
-    public static final String VERSION = "0.8.5";
+    public static final String VERSION = "0.8.6";
 
     public static final String DEFAULT_CATALOG = "default";
 
@@ -33,6 +33,14 @@ public class K {
 
     public static final int POLL_INTERVAL_MS = 2000;
     public static final int POLL_MAX_RETRIES = 60;
+
+    // OORS ObservabilityResults envelope (#43, #81). v0.2.0 is the fleet
+    // standard; the fields the dispatcher emits did not change from v0.1.0
+    // (v0.2.0 only adds optional customProperties/relatesTo).
+    public static final String OORS_API_VERSION = "v0.2.0";
+    public static final String OORS_KIND = "ObservabilityResults";
+    public static final String OORS_SOURCE_PROCESS = "zeenea-sync";
+    public static final String OORS_SOURCE_VENDOR = "dispatcher";
 
     // Zeenea HTTP timeouts and retry budget (#77). A hung endpoint must not
     // stall a GitHub Actions run; the upload PUT gets the longest request
